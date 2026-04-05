@@ -13,6 +13,11 @@ from io import BytesIO
 from datetime import datetime
 from werkzeug.utils import secure_filename
 import logging
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+import jwt
+from functools import wraps
+from datetime import datetime, timedelta
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -25,10 +30,83 @@ CORS(app)
 if not os.path.exists('uploads'):
     os.makedirs('uploads')
 
-# MongoDB connection (local)
-client = MongoClient("mongodb://localhost:27017/")
+import os
+# MongoDB connection (local or Dockerized)
+mongo_uri = os.environ.get('MONGO_URI', 'mongodb://localhost:27017/')
+client = MongoClient(mongo_uri)
 db = client['alzheimers_db']
 predictions_collection = db['predictions']
+users_collection = db['users']
+
+GOOGLE_CLIENT_ID = "856823092934-74thm2sajkipkia0ei8jfmt1ppgjoeg5.apps.googleusercontent.com"
+JWT_SECRET = "super-secret-key-change-in-production"
+
+def token_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        token = None
+        if 'Authorization' in request.headers:
+            auth_header = request.headers['Authorization']
+            if auth_header.startswith('Bearer '):
+                token = auth_header.split(" ")[1]
+        
+        if not token:
+            return jsonify({'error': 'Token is missing!'}), 401
+            
+        try:
+            current_user = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        except Exception as e:
+            return jsonify({'error': 'Token is invalid!', 'details': str(e)}), 401
+            
+        return f(current_user, *args, **kwargs)
+    return decorated
+
+@app.route('/api/auth/google', methods=['POST'])
+def google_auth():
+    data = request.json
+    token = data.get('token')
+    if not token:
+        return jsonify({'error': 'No token provided'}), 400
+    try:
+        # Verify the Google token
+        idinfo = id_token.verify_oauth2_token(token, google_requests.Request(), GOOGLE_CLIENT_ID)
+        
+        email = idinfo['email']
+        name = idinfo.get('name', '')
+        picture = idinfo.get('picture', '')
+        
+        user = users_collection.find_one({'email': email})
+        if not user:
+            user_id = str(users_collection.insert_one({
+                'email': email,
+                'name': name,
+                'picture': picture,
+                'created_at': datetime.utcnow()
+            }).inserted_id)
+        else:
+            user_id = str(user['_id'])
+            
+        session_token = jwt.encode({
+            'user_id': user_id,
+            'email': email,
+            'exp': datetime.utcnow() + timedelta(days=7)
+        }, JWT_SECRET, algorithm="HS256")
+        
+        return jsonify({
+            'token': session_token,
+            'user': {
+                'id': user_id,
+                'name': name,
+                'email': email,
+                'picture': picture
+            }
+        })
+    except ValueError as e:
+        return jsonify({'error': 'Invalid token', 'details': str(e)}), 401
+    except Exception as e:
+        logger.error(f"Auth error: {str(e)}")
+        return jsonify({'error': 'Authentication failed', 'details': str(e)}), 500
+
 
 # Load the model
 try:
@@ -47,7 +125,8 @@ except Exception as e:
     logger.error(f"Error loading model: {str(e)}")
     model = None
 
-def generate_pdf(prediction_data):
+def generate_pdf(prediction_data, image_path=None):
+    from reportlab.platypus import Image as RLImage
     buffer = BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=letter)
     styles = getSampleStyleSheet()
@@ -91,6 +170,14 @@ def generate_pdf(prediction_data):
         ('PADDING', (0, 0), (-1, -1), 6),
     ]))
     elements.append(table)
+    elements.append(Spacer(1, 20))
+
+    if image_path and os.path.exists(image_path):
+        try:
+            img = RLImage(image_path, width=300, height=300)
+            elements.append(img)
+        except Exception as e:
+            logger.error(f"Error adding image to PDF: {str(e)}")
 
     doc.build(elements)
     buffer.seek(0)
@@ -103,33 +190,41 @@ def predict_image(image_path):
         img_array = np.array(img) / 255.0
         img_array = np.expand_dims(img_array, axis=0)
 
-        prediction = float(model.predict(img_array)[0][0]) if model else 0.7
-
-        if prediction > 0.8:
+        # Classes in alphabetical order from ImageDataGenerator flow_from_directory
+        classes = ['Mild Impairment', 'Moderate Impairment', 'No Impairment', 'Very Mild Impairment']
+        
+        if model:
+            preds = model.predict(img_array)[0]
+            predicted_class_idx = np.argmax(preds)
+            classification = classes[predicted_class_idx]
+            # Prediction score is the probability of being positive (not 'No Impairment')
+            prediction_score = float(1.0 - preds[2])
+        else:
             classification = "Moderate Impairment"
+            prediction_score = 0.7
+
+        if classification == "Moderate Impairment":
             description = "Signs of significant cognitive decline detected."
-        elif prediction > 0.6:
-            classification = "Mild Impairment"
+        elif classification == "Mild Impairment":
             description = "Indicators of mild cognitive impairment present."
-        elif prediction > 0.4:
-            classification = "Very Mild Impairment"
+        elif classification == "Very Mild Impairment":
             description = "Subtle signs of cognitive impairment detected."
         else:
-            classification = "No Impairment"
             description = "No significant signs of cognitive impairment."
 
         return {
-            "positivity": "Positive" if prediction > 0.5 else "Negative",
+            "positivity": "Positive" if classification != "No Impairment" else "Negative",
             "classification": classification,
             "description": description,
-            "prediction_score": prediction
+            "prediction_score": prediction_score
         }
 
     except Exception as e:
         return {"error": str(e)}
 
 @app.route('/predict', methods=['POST'])
-def predict():
+@token_required
+def predict(current_user):
     if 'file' not in request.files:
         return jsonify({'error': 'No file uploaded'}), 400
 
@@ -161,6 +256,7 @@ def predict():
 
         # Save to MongoDB only if prediction was successful
         record = {
+            "user_id": current_user['user_id'],
             "file_name": file.filename,
             "positivity": result.get("positivity"),
             "classification": result.get("classification"),
@@ -168,10 +264,16 @@ def predict():
             "prediction_score": result.get("prediction_score"),
             "timestamp": datetime.utcnow()
         }
-        predictions_collection.insert_one(record)
+        logger.info(f"DEBUG: Attempting to save record for user {current_user['user_id']}")
+        try:
+            ins_result = predictions_collection.insert_one(record)
+            logger.info(f"DEBUG: Successfully saved record with ID: {ins_result.inserted_id}")
+        except Exception as e:
+            logger.error(f"DEBUG: Failed to save to MongoDB: {str(e)}")
+            raise e
 
         if request.args.get('format') == 'pdf':
-            pdf_buffer = generate_pdf(result)
+            pdf_buffer = generate_pdf(result, file_path)
             return send_file(
                 pdf_buffer,
                 mimetype='application/pdf',
@@ -193,9 +295,10 @@ def predict():
                 logger.error(f"Error removing temporary file: {str(e)}")
 
 @app.route('/history', methods=['GET'])
-def history():
+@token_required
+def history(current_user):
     try:
-        records = list(predictions_collection.find().sort("timestamp", -1).limit(10))
+        records = list(predictions_collection.find({"user_id": current_user['user_id']}).sort("timestamp", -1).limit(10))
 
         history_data = []
         for record in records:

@@ -17,13 +17,15 @@ import {
   ClipboardList,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
+import { useAuth } from './context/AuthContext';
 
 export default function Profile() {
+  const { user } = useAuth();
   const [editMode, setEditMode] = useState(false);
   const [profile, setProfile] = useState({
-    name: "Vishva Kamalesh",
+    name: user?.name || "Vishva Kamalesh",
     age: 22,
-    email: "vishva@example.com",
+    email: user?.email || "vishva@example.com",
     phone: "9876543210",
     gender: "Male",
     address: "Chennai, India",
@@ -35,7 +37,7 @@ export default function Profile() {
     city: "Chennai",
     pincode: "600001",
     hobbies: "Reading, Coding",
-    image: "/default-avatar.png",
+    image: user?.picture || "/default-avatar.png",
   });
 
   const [tempProfile, setTempProfile] = useState({ ...profile });

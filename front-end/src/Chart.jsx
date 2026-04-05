@@ -18,7 +18,7 @@ const Chart = ({ positivity, score }) => {
         labels: ["Positive Probability", "Negative Probability"],
         datasets: [
             {
-                data: positivity === "Positive" ? [confidence, remaining] : [remaining, confidence],
+                data: [confidence, remaining],
                 backgroundColor: ["#EF4444", "#10B981"],
                 hoverBackgroundColor: ["#DC2626", "#059669"],
                 borderWidth: 1,
@@ -54,32 +54,24 @@ const Chart = ({ positivity, score }) => {
             </div>
             
             <div className="mt-6 grid grid-cols-2 gap-4">
-                <div className={`p-4 rounded-lg ${positivity === "Positive" ? "bg-red-100" : "bg-green-100"} transform transition-all duration-300 hover:-translate-y-1`}>
+                <div className="p-4 rounded-lg bg-red-100 transform transition-all duration-300 hover:-translate-y-1">
                     <div className="flex items-center justify-between">
                         <span className="font-medium">
-                            {positivity === "Positive" ? "Positive" : "Negative"} Probability
+                            Positive Probability
                         </span>
-                        {positivity === "Positive" ? (
-                            <TrendingUp className="w-5 h-5 text-red-600 animate-bounce" />
-                        ) : (
-                            <TrendingDown className="w-5 h-5 text-green-600 animate-bounce" />
-                        )}
+                        <TrendingUp className="w-5 h-5 text-red-600 animate-bounce" />
                     </div>
                     <p className="text-2xl font-bold mt-2">
                         {confidence}%
                     </p>
                 </div>
                 
-                <div className={`p-4 rounded-lg ${positivity === "Positive" ? "bg-green-100" : "bg-red-100"} transform transition-all duration-300 hover:-translate-y-1`}>
+                <div className="p-4 rounded-lg bg-green-100 transform transition-all duration-300 hover:-translate-y-1">
                     <div className="flex items-center justify-between">
                         <span className="font-medium">
-                            {positivity === "Positive" ? "Negative" : "Positive"} Probability
+                            Negative Probability
                         </span>
-                        {positivity === "Positive" ? (
-                            <TrendingDown className="w-5 h-5 text-green-600 animate-bounce" />
-                        ) : (
-                            <TrendingUp className="w-5 h-5 text-red-600 animate-bounce" />
-                        )}
+                        <TrendingDown className="w-5 h-5 text-green-600 animate-bounce" />
                     </div>
                     <p className="text-2xl font-bold mt-2">
                         {remaining}%

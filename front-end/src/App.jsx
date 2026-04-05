@@ -2,9 +2,11 @@ import React, { useState } from "react";
 import axios from "axios";
 import { Upload, Brain, Download, Loader2 } from "lucide-react"; 
 import Chart from "./Chart"; // Import the Chart component
+import { useAuth } from "./context/AuthContext";
 import "./index.css";
 
 function App() {
+    const { token } = useAuth();
     const [file, setFile] = useState(null);
     const [preview, setPreview] = useState(null);
     const [result, setResult] = useState({});
@@ -31,11 +33,14 @@ function App() {
         formData.append("file", file);
 
         try {
+            console.log("Submitting prediction with token:", token ? "Exists" : "Missing");
             const response = await axios.post("http://127.0.0.1:5000/predict", formData, {
                 headers: {
                     "Content-Type": "multipart/form-data",
+                    "Authorization": `Bearer ${token}`
                 },
             });
+            console.log("Prediction response:", response.data);
             setResult(response.data);
         } catch (error) {
             console.error(error);
@@ -58,6 +63,7 @@ function App() {
                 {
                     headers: {
                         "Content-Type": "multipart/form-data",
+                        "Authorization": `Bearer ${token}`
                     },
                     responseType: 'blob'
                 }
@@ -145,18 +151,21 @@ function App() {
                 {result.positivity && (
                     <div className="bg-white rounded-xl shadow-md p-6 space-y-4">
                         <div className="border-b pb-4">
-                            <h2 className="text-2xl font-semibold text-gray-900">
-                                Prediction: {result.positivity}
+                            <h2 className="text-2xl font-semibold text-gray-900 flex items-center gap-2">
+                                Prediction: 
+                                <span className={result.positivity === 'Negative' ? 'text-green-600' : 'text-red-600'}>
+                                    {result.positivity}
+                                </span>
                             </h2>
                         </div>
                         <div className="space-y-3 text-gray-700">
                             <p className="flex justify-between">
                                 <span className="font-medium">Classification:</span>
-                                <span>{result.classification}</span>
+                                <span className="font-semibold">{result.classification}</span>
                             </p>
                             <p className="flex justify-between">
                                 <span className="font-medium">Prediction Score:</span>
-                                <span>{result.prediction_score}</span>
+                                <span className="font-semibold">{(result.prediction_score * 100).toFixed(2)}%</span>
                             </p>
                             <div className="pt-3 border-t">
                                 <p className="font-medium mb-2">Description:</p>
