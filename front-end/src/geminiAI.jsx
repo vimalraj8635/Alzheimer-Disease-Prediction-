@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import axios from 'axios';
 import {
   MessageCircle,
   Send,
@@ -9,10 +9,15 @@ import {
   Trash2,
   Download,
   Copy,
-  RefreshCcw
+  RefreshCcw,
+  Paperclip,
+  X,
+  FileText,
+  ImageIcon
 } from 'lucide-react';
 
-const genAI = new GoogleGenerativeAI('AIzaSyCB1hz1KHIBKcbU124cbDQuXk5AIFfHy2U');
+// API Key is now handled by the backend for security and stability
+const BACKEND_URL = 'http://127.0.0.1:5000';
 
 function GeminiAIComponent() {
   const [messages, setMessages] = useState([]);
@@ -22,6 +27,10 @@ function GeminiAIComponent() {
   const [showSettings, setShowSettings] = useState(false);
   const messagesEndRef = useRef(null);
   const [typing, setTyping] = useState(false);
+  const [attachedFile, setAttachedFile] = useState(null);
+  const [filePreview, setFilePreview] = useState(null);
+  const [cooldown, setCooldown] = useState(0);
+  const fileInputRef = useRef(null);
 
   const themes = {
     default: 'bg-blue-600',
@@ -36,6 +45,61 @@ function GeminiAIComponent() {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
+
+  useEffect(() => {
+    let timer;
+    if (cooldown > 0) {
+      timer = setInterval(() => {
+        setCooldown(prev => prev - 1);
+      }, 1000);
+    }
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
+  const compressImage = async (file) => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+      reader.onload = (event) => {
+        const img = new Image();
+        img.src = event.target.result;
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+
+          // Max dimensions
+          const MAX_WIDTH = 800;
+          const MAX_HEIGHT = 800;
+
+          if (width > height) {
+            if (width > MAX_WIDTH) {
+              height *= MAX_WIDTH / width;
+              width = MAX_WIDTH;
+            }
+          } else {
+            if (height > MAX_HEIGHT) {
+              width *= MAX_HEIGHT / height;
+              height = MAX_HEIGHT;
+            }
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+
+          canvas.toBlob((blob) => {
+            const compressedFile = new File([blob], file.name, {
+              type: 'image/jpeg',
+              lastModified: Date.now(),
+            });
+            resolve(compressedFile);
+          }, 'image/jpeg', 0.7); // 70% quality
+        };
+      };
+    });
+  };
 
   const simulateTyping = async (text) => {
     setTyping(true);
@@ -54,27 +118,88 @@ function GeminiAIComponent() {
     setTyping(false);
   };
 
+  const handleFileChange = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      setAttachedFile(file);
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setFilePreview(reader.result);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const removeAttachment = () => {
+    setAttachedFile(null);
+    setFilePreview(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!input.trim() || loading) return;
+    if ((!input.trim() && !attachedFile) || loading) return;
 
     const userMessage = input.trim();
+    let currentFile = attachedFile;
+    const currentPreview = filePreview;
+
+    if (currentFile && currentFile.type.startsWith('image/')) {
+        setLoading(true); // Show local compression loading
+        currentFile = await compressImage(currentFile);
+    }
+
     setInput('');
-    setMessages(prev => [...prev, { role: 'user', content: userMessage }]);
+    removeAttachment();
+
+    setMessages(prev => [...prev, { 
+      role: 'user', 
+      content: userMessage, 
+      attachment: currentPreview,
+      attachmentType: currentFile?.type
+    }]);
     setLoading(true);
 
     try {
-      const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
-      const result = await model.generateContent(userMessage);
-      const response = await result.response;
-      const text = response.text();
+      const formData = new FormData();
+      formData.append('message', userMessage || 'Please analyze this report.');
+      if (currentFile) {
+        formData.append('file', currentFile);
+      }
 
-      await simulateTyping(text);
+      const res = await axios.post(`${BACKEND_URL}/api/analyze-report`, formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+        timeout: 30000, // 30 second timeout
+      });
+
+      if (res.data.text) {
+        await simulateTyping(res.data.text);
+      } else {
+        throw new Error('Malformed response from server');
+      }
     } catch (error) {
-      console.error('Error:', error);
+      console.error('Error Details:', error);
+      let errorMessage = 'I encountered an error analyzing the report.';
+      
+      if (error.response?.data?.error) {
+        errorMessage = error.response.data.error;
+        if (error.response.status === 429) {
+          setCooldown(60);
+          errorMessage = "AI Quota temporary limit reached. Please wait 60s for the reset.";
+        }
+      } else if (error.code === 'ECONNABORTED') {
+        errorMessage = "The request timed out. The server might be busy or the file too large.";
+      } else if (error.message === 'Network Error') {
+        errorMessage = `Could not connect to the AI server at ${BACKEND_URL}. Please ensure the backend is running.`;
+      } else if (error.message) {
+        errorMessage = error.message;
+      }
+      
       setMessages(prev => [...prev, {
         role: 'assistant',
-        content: 'I apologize, but I encountered an error. Please try again.'
+        content: `I apologize, but I encountered an error: ${errorMessage}`
       }]);
     } finally {
       setLoading(false);
@@ -173,6 +298,18 @@ function GeminiAIComponent() {
                   : 'bg-white border border-gray-200 text-gray-800'
                   } shadow-md hover:shadow-lg transition-all duration-300`}
               >
+                {message.attachment && (
+                  <div className="mb-2 max-w-sm rounded-lg overflow-hidden border border-gray-100 shadow-sm bg-gray-50 p-1">
+                    {message.attachmentType?.startsWith('image/') ? (
+                      <img src={message.attachment} alt="Attachment" className="max-h-60 rounded-md object-contain mx-auto" />
+                    ) : (
+                      <div className="flex items-center gap-2 p-3 bg-white rounded-md">
+                        <FileText className="text-blue-500" size={24} />
+                        <span className="text-sm font-medium text-gray-700 truncate max-w-[200px]">Medical Report (PDF/Doc)</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <p className="whitespace-pre-wrap">{message.content}</p>
                 {message.content && (
                   <button
@@ -195,29 +332,73 @@ function GeminiAIComponent() {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Input Form */}
+        {/* Input Form with Attachment Preview */}
         <form onSubmit={handleSubmit} className="p-4 border-t border-gray-200 bg-white">
-          <div className="flex gap-2">
+          {filePreview && (
+            <div className="mb-3 flex items-center gap-3 p-2 bg-gray-50 rounded-xl animate-slideIn relative group border border-gray-200">
+              <div className="relative">
+                {attachedFile?.type.startsWith('image/') ? (
+                  <img src={filePreview} alt="Preview" className="w-16 h-16 object-cover rounded-lg shadow-sm" />
+                ) : (
+                  <div className="w-16 h-16 bg-blue-100 flex items-center justify-center rounded-lg">
+                    <FileText size={32} className="text-blue-600" />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={removeAttachment}
+                  className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-100 shadow-md hover:bg-red-600 transition-colors"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="flex-1 overflow-hidden">
+                <p className="text-sm font-medium text-gray-700 truncate">{attachedFile?.name}</p>
+                <p className="text-xs text-gray-500 uppercase">{(attachedFile?.size / 1024).toFixed(1)} KB</p>
+              </div>
+            </div>
+          )}
+          
+          <div className="flex gap-2 items-center">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="p-3 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all duration-300"
+              title="Attach report"
+            >
+              <Paperclip size={24} />
+            </button>
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileChange}
+              className="hidden"
+              accept="image/*,application/pdf"
+            />
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Type your message..."
-              className="flex-1 p-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all duration-300"
-              disabled={loading}
+              placeholder={cooldown > 0 ? `API Cooldown: ${cooldown}s` : (attachedFile ? "Ask a question about this report..." : "Type your message...")}
+              className="flex-1 p-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all duration-300 bg-gray-50 focus:bg-white"
+              disabled={loading || cooldown > 0}
             />
             <button
               type="submit"
-              disabled={loading || !input.trim()}
-              className={`px-4 py-2 rounded-lg flex items-center gap-2 ${loading || !input.trim()
-                ? 'bg-gray-300 cursor-not-allowed'
-                : `${themes[theme]} hover:scale-105`
+              disabled={loading || cooldown > 0 || (!input.trim() && !attachedFile)}
+              className={`p-3 rounded-xl flex items-center justify-center min-w-[50px] ${loading || cooldown > 0 || (!input.trim() && !attachedFile)
+                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                : `${themes[theme]} hover:scale-105 active:scale-95 shadow-md`
                 } text-white transition-all duration-300`}
             >
               {loading ? (
-                <Loader2 className="animate-spin" size={20} />
+                <Loader2 className="animate-spin" size={24} />
               ) : (
-                <Send size={20} />
+                cooldown > 0 ? (
+                  <span className="text-xs font-bold">{cooldown}s</span>
+                ) : (
+                  <Send size={24} />
+                )
               )}
             </button>
           </div>

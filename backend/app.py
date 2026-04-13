@@ -18,6 +18,12 @@ from google.auth.transport import requests as google_requests
 import jwt
 from functools import wraps
 from datetime import datetime, timedelta
+import google.generativeai as genai
+from dotenv import load_dotenv
+import traceback
+import fitz # PyMuPDF for PDF parsing
+
+load_dotenv()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -32,14 +38,27 @@ if not os.path.exists('uploads'):
 
 import os
 # MongoDB connection (local or Dockerized)
-mongo_uri = os.environ.get('MONGO_URI', 'mongodb://localhost:27017/')
-client = MongoClient(mongo_uri)
-db = client['alzheimers_db']
-predictions_collection = db['predictions']
-users_collection = db['users']
+mongo_uri = os.environ.get('MONGO_URI', 'mongodb://127.0.0.1:27017/')
+try:
+    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=2000)
+    # Check connection
+    client.server_info()
+    db = client['alzheimers_db']
+    predictions_collection = db['predictions']
+    users_collection = db['users']
+    logger.info("Connected to MongoDB successfully")
+except Exception as e:
+    logger.error(f"Failed to connect to MongoDB: {str(e)}")
+    db = None
+    predictions_collection = None
+    users_collection = None
 
 GOOGLE_CLIENT_ID = "856823092934-74thm2sajkipkia0ei8jfmt1ppgjoeg5.apps.googleusercontent.com"
 JWT_SECRET = "super-secret-key-change-in-production"
+GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', 'AIzaSyBNCq1WyO_H5ULQtdbN1yscba_XfJX_ZpQ')
+
+# Configure Gemini
+genai.configure(api_key=GEMINI_API_KEY)
 
 def token_required(f):
     @wraps(f)
@@ -186,7 +205,7 @@ def generate_pdf(prediction_data, image_path=None):
 def predict_image(image_path):
     try:
         img = Image.open(image_path).convert('RGB')
-        img = img.resize((150, 150))
+        img = img.resize((150, 150), Image.Resampling.BICUBIC)
         img_array = np.array(img) / 255.0
         img_array = np.expand_dims(img_array, axis=0)
 
@@ -195,10 +214,13 @@ def predict_image(image_path):
         
         if model:
             preds = model.predict(img_array)[0]
+            logger.info(f"Raw prediction values: {preds.tolist()}")
             predicted_class_idx = np.argmax(preds)
             classification = classes[predicted_class_idx]
-            # Prediction score is the probability of being positive (not 'No Impairment')
-            prediction_score = float(1.0 - preds[2])
+            # OLD: Prediction score is the probability of being positive (not 'No Impairment')
+            # NEW: Prediction score is the confidence of the SPECIFIC predicted class
+            prediction_score = float(preds[predicted_class_idx])
+            logger.info(f"Final classification: {classification}, Confidence: {prediction_score}")
         else:
             classification = "Moderate Impairment"
             prediction_score = 0.7
@@ -294,6 +316,77 @@ def predict(current_user):
             except Exception as e:
                 logger.error(f"Error removing temporary file: {str(e)}")
 
+@app.route('/api/analyze-report', methods=['POST', 'OPTIONS'])
+def analyze_report():
+    if request.method == 'OPTIONS':
+        return '', 200
+        
+    if 'file' not in request.files and 'message' not in request.form:
+        return jsonify({'error': 'Missing file or message'}), 400
+
+    user_message = request.form.get('message', 'Please analyze this report.')
+    file = request.files.get('file')
+    
+    contents = [
+        "You are a medical assistant specializing in Alzheimer's disease. "
+        "Analyze the attached report/message and provide a SHORT, CLEAR, and CONCISE summary. "
+        "Use bullet points. Avoid long paragraphs. Use simple language. "
+        "Keep the total response under 100 words.",
+        user_message
+    ]
+    if file:
+        try:
+            if file.content_type.startswith('image/'):
+                img = Image.open(file.stream).convert('RGB')
+                contents.append(img)
+            elif file.content_type == 'application/pdf':
+                pdf_data = file.read()
+                pdf_doc = fitz.open(stream=pdf_data, filetype="pdf")
+                pdf_text = ""
+                for page in pdf_doc:
+                    pdf_text += page.get_text()
+                contents.append(f"\n[Extracted Text from PDF: {file.filename}]\n{pdf_text}")
+            else:
+                contents.append(f"[Attached File: {file.filename} (Type: {file.content_type})]")
+        except Exception as e:
+            logger.error(f"File processing error: {str(e)}")
+            return jsonify({'error': f"Could not process file: {str(e)}"}), 400
+
+    # Try multiple models in order of preference to bypass quota limits
+    models_to_try = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-flash-latest", "gemini-pro"]
+    
+    response_text = None
+    last_error = ""
+    
+    try:
+        for mName in models_to_try:
+            try:
+                model = genai.GenerativeModel(mName)
+                response = model.generate_content(contents)
+                response_text = response.text
+                logger.info(f"Successfully used model: {mName}")
+                break
+            except Exception as e:
+                last_error = str(e)
+                logger.warning(f"Model {mName} failed: {last_error[:100]}")
+                if "404" in last_error or "429" in last_error:
+                    continue 
+                else:
+                    break 
+        
+        if response_text:
+            return jsonify({'text': response_text})
+        
+        if "429" in last_error:
+            return jsonify({'text': "I'm currently receiving too many requests. Please wait a minute while my 'brain' resets, and I'll be ready to help you again! In the meantime, feel free to check your MRI scan above."})
+            
+        return jsonify({'error': f"AI Error: {last_error}"}), 500
+
+    except Exception as e:
+        logger.error(f"Gemini route crash: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({'error': "An internal error occurred during analysis."}), 500
+
 @app.route('/history', methods=['GET'])
 @token_required
 def history(current_user):
@@ -316,4 +409,5 @@ def history(current_user):
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    # Use 127.0.0.1 explicitly to avoid issues on Windows
+    app.run(host='127.0.0.1', port=5000, debug=True, use_reloader=False)

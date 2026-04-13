@@ -14,13 +14,17 @@ const Chart = ({ positivity, score }) => {
     const confidence = (score * 100).toFixed(2);
     const remaining = (100 - confidence).toFixed(2);
 
+    const isNegative = positivity === 'Negative';
+    const primaryColor = isNegative ? "#10B981" : "#EF4444"; // Green for Negative, Red for Positive
+    const primaryHover = isNegative ? "#059669" : "#DC2626";
+
     const data = {
-        labels: ["Positive Probability", "Negative Probability"],
+        labels: ["Confidence", "Other"],
         datasets: [
             {
                 data: [confidence, remaining],
-                backgroundColor: ["#EF4444", "#10B981"],
-                hoverBackgroundColor: ["#DC2626", "#059669"],
+                backgroundColor: [primaryColor, "#E5E7EB"], // Gray for remaining
+                hoverBackgroundColor: [primaryHover, "#D1D5DB"],
                 borderWidth: 1,
             },
         ],
@@ -54,24 +58,27 @@ const Chart = ({ positivity, score }) => {
             </div>
             
             <div className="mt-6 grid grid-cols-2 gap-4">
-                <div className="p-4 rounded-lg bg-red-100 transform transition-all duration-300 hover:-translate-y-1">
+                <div className={`p-4 rounded-lg transform transition-all duration-300 hover:-translate-y-1 ${isNegative ? 'bg-green-100' : 'bg-red-100'}`}>
                     <div className="flex items-center justify-between">
                         <span className="font-medium">
-                            Positive Probability
+                            {positivity} Identification
                         </span>
-                        <TrendingUp className="w-5 h-5 text-red-600 animate-bounce" />
+                        {isNegative ? (
+                            <TrendingDown className="w-5 h-5 text-green-600 animate-bounce" />
+                        ) : (
+                            <TrendingUp className="w-5 h-5 text-red-600 animate-bounce" />
+                        )}
                     </div>
                     <p className="text-2xl font-bold mt-2">
                         {confidence}%
                     </p>
                 </div>
                 
-                <div className="p-4 rounded-lg bg-green-100 transform transition-all duration-300 hover:-translate-y-1">
+                <div className="p-4 rounded-lg bg-gray-100 transform transition-all duration-300 hover:-translate-y-1">
                     <div className="flex items-center justify-between">
                         <span className="font-medium">
-                            Negative Probability
+                            Other Categories
                         </span>
-                        <TrendingDown className="w-5 h-5 text-green-600 animate-bounce" />
                     </div>
                     <p className="text-2xl font-bold mt-2">
                         {remaining}%
