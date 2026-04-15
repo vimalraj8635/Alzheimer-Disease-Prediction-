@@ -2,7 +2,7 @@ import google.generativeai as genai
 import os
 import time
 
-genai.configure(api_key='AIzaSyBNCq1WyO_H5ULQtdbN1yscba_XfJX_ZpQ')
+genai.configure(api_key='${{ secrets.SECRET_KEY }}')
 
 def test_models():
     models_to_try = [
